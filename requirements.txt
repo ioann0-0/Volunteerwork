@@ -1,0 +1,4 @@
+# Runtime: the agent itself uses only the Python standard library for HTTP and JSON.
+pypdf>=4.0            # PDF input (fallback reader)
+pymupdf4llm>=0.0.17   # PDF input with headings and tables (preferred)
+python-docx>=1.1      # DOCX input
