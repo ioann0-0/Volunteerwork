@@ -103,3 +103,34 @@ def test_missing_model_config_is_a_clear_error(tmp_path, monkeypatch, capsys):
         monkeypatch.delenv(k, raising=False)
     assert main([str(DOC), str(tmp_path / "r.md"), "--env", "nonexistent"]) == 2
     assert "GEMINI_API_KEY" in capsys.readouterr().err
+
+
+def test_guard_accepts_quote_spanning_list_items(doc):
+    g = Guard(doc)
+    q = "1. Проверить пользовательскую сессию.\n\n\n2. Проверить принадлежность карты клиенту."
+    assert g.locate(q).ok
+
+
+def test_duplicates_merge_and_distinct_defects_stay():
+    from reqcheck.checks import _dedupe
+    a = Finding("correct", "critical", "Метод сохранения порога вызывается через GET, это меняет данные",
+                "Указать POST", ["REST type GET"], ["R-19"], scope="item", lines=[190])
+    b = Finding("set_consistent", "critical", "Для метода сохранения указан тип GET, данные меняются методом чтения",
+                "Заменить GET на POST", ["Сохранение порога", "REST type GET"], ["R-18", "R-19"],
+                scope="set", lines=[189, 190])
+    c = Finding("singular", "minor", "Два требования в одном", "Разделить", ["REST type GET"], ["R-19"],
+                lines=[190])
+    kept = _dedupe([a, b, c])
+    assert len(kept) == 2 and b in kept and c in kept
+    assert set(b.rids) == {"R-18", "R-19"}
+
+
+def test_uncovered_requirement_becomes_traceability_finding(doc, items):
+    from reqcheck.checks import coverage_findings
+    fr = next(i for i in items if i.doc_id == "Ф-4")
+    ac = next(i for i in items if i.doc_id.startswith("Критерии приемки"))
+    out = coverage_findings(doc, items, [{"rid": fr.rid, "covered_by": [], "missing": "смена порога"},
+                                         {"rid": ac.rid, "covered_by": [ac.rid], "missing": ""}])
+    assert len(out) == 1 and out[0].criterion == "traceable" and out[0].rids == [fr.rid]
+    kept, dropped = verify(doc, items, out)
+    assert kept and not dropped

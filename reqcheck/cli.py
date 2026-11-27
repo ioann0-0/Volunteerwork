@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .checks import CheckResult, run_item_checks, run_set_checks, to_json, verify
+from .checks import CheckResult, coverage_findings, run_item_checks, run_set_checks, to_json, verify
 from .llm import LLM, LLMConfig, LLMError
 from .reader import read_document
 from .report import render
@@ -81,12 +81,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"3/5 Проверка каждого требования ({llm.name})")
         item_f, ok = run_item_checks(llm, doc, items)
         print("4/5 Проверка набора целиком")
-        set_f = run_set_checks(llm, doc, items)
+        coverage: list[dict] = []
+        set_f = run_set_checks(llm, doc, items, coverage)
     except LLMError as e:
         print(f"Ошибка модели: {e}", file=sys.stderr)
         return 4
-    findings, dropped = verify(doc, items, item_f + set_f + run_rules(items))
-    res = CheckResult(items=items, findings=findings, ok=ok, dropped=dropped)
+    cov_f = coverage_findings(doc, items, coverage)
+    findings, dropped = verify(doc, items, item_f + set_f + cov_f + run_rules(items))
+    res = CheckResult(items=items, findings=findings, ok=ok, dropped=dropped, coverage=coverage)
     print(f"5/5 Отчёт: {len(findings)} нарушений, {len(dropped)} отброшено (цитата не найдена)")
     run_date = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
     out.write_text(render(doc, res, run_date=run_date, model=llm.name, version=agent_version(),

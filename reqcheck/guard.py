@@ -56,7 +56,15 @@ class Guard:
         q = norm(quote or "")
         if len(q) < 4:
             return Located(quote, 0, False)
-        parts = [p.strip() for p in re.split(r"\s*(?:\.\.\.|…)\s*", q) if p.strip()]
+        # a quote may span list items or lines ("1. ... \n 2. ..."): every piece must be in the text
+        pieces = re.split(r"\s*(?:\.\.\.|…)\s*|\n+", (quote or "").translate(_TRANS))
+        parts = []
+        for piece in pieces:
+            piece = norm(re.sub(r"^\s*(?:\d+[.)]|[*•\-])\s+", "", piece))
+            if len(piece) >= 4:
+                parts.append(piece)
+        if not parts:
+            return Located(quote, 0, False)
         first_pos = -1
         for p in parts:
             pos = self.full.find(p)

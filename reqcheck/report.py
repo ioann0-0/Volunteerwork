@@ -40,8 +40,16 @@ def _esc(s: str) -> str:
     return s.replace("|", "\\|").replace("\n", " ")
 
 
+def _show(q: str) -> str:
+    """A quote as a reader sees it: no markdown marks or table pipes from the PDF conversion."""
+    import re
+    q = re.sub(r"\*\*|`", "", q)
+    q = re.sub(r"\s*\|\s*", " · ", q).strip(" ·")
+    return _cut(q, 160)
+
+
 def _where(f: Finding) -> str:
-    parts = [f"«{_cut(q, 160)}» (строка {ln})" for q, ln in zip(f.quotes, f.lines)]
+    parts = [f"«{_show(q)}» (строка {ln})" for q, ln in zip(f.quotes, f.lines)]
     return "; ".join(parts)
 
 
@@ -82,7 +90,7 @@ def render(doc: Document, res: CheckResult, *, run_date: str, model: str, versio
                  ("Модель", f"`{model}`"), ("Версия агента", f"`{version}`"),
                  ("Критерии", "ISO/IEC/IEEE 29148:2018 п. 5.2.5, 5.2.6, 5.2.7; IEEE Std 830-1998 п. 4.3"),
                  ("Выделено", f"{len(reqs)} требований, {len(meta)} служебных пунктов"),
-                 ("Обращений к модели", f"{calls} (+ {cached} из кэша)"),
+                 ("Обращений к модели", f"{calls + cached}: новых {calls}, из кэша {cached}"),
                  ("Отброшено замечаний модели", f"{len(res.dropped)} — цитата не найдена в документе")]:
         a(f"| {k} | {_esc(str(v))} |")
     a("")
@@ -139,6 +147,20 @@ def render(doc: Document, res: CheckResult, *, run_date: str, model: str, versio
             a("")
     else:
         a("Нарушений на уровне набора не найдено.\n")
+
+    if res.coverage:
+        by = {i.rid: i for i in res.items}
+        a("### Трассируемость: функциональные требования → критерии приёмки\n")
+        a("| Требование | Проверяется критериями | Не проверено |\n| :--- | :--- | :--- |")
+        for c in res.coverage:
+            rid = str(c.get("rid", ""))
+            if rid not in by:
+                continue
+            cov = [r for r in (c.get("covered_by") or []) if r in by]
+            cov_s = ", ".join(f"{r} ({_cut(by[r].doc_id, 40)})" for r in cov) or "**нет**"
+            a(f"| {rid} ({_esc(_cut(by[rid].doc_id, 30))}) | {_esc(cov_s)} | "
+              f"{_esc(_cut(str(c.get('missing') or '—'), 220))} |")
+        a("")
 
     # 5 ------------------------------------------------------------------ summary
     a("## 5. Сводка\n")

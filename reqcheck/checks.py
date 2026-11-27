@@ -71,7 +71,9 @@ SET_TASKS = {
 Ищи: противоречия между требованиями; между правилом и примером / критерием приёмки; между частью A
 и дочерней спецификацией (часть B); расхождение единиц, форматов, типов данных, названий компонентов и
 терминов; описание, не соответствующее самому методу; несогласованные коды ответов и статусы;
-нарушение семантики протокола (например, изменение данных методом чтения).
+нарушение семантики протокола (например, изменение данных методом чтения); ограничение частоты или
+количества («не более одного раза», «максимум») против правила, которое требует действия «независимо
+от» истории или «всегда»; разные названия одного компонента или сущности в разных разделах.
 Для противоречия приведи ОБЕ стороны: две цитаты из двух мест документа.
 
 Идентификаторы требований (используй в rids):
@@ -85,7 +87,12 @@ SET_TASKS = {
 системе в каждом таком случае; функциональные требования без критериев приёмки и критерии приёмки
 без требований; недостающие нефункциональные требования (производительность с условиями измерения,
 доступность, безопасность и защита данных, логирование, мониторинг); отсутствие схемы отката;
-незаполненные разделы, версии, согласующих; ссылки на методы и данные, которые не описаны.
+незаполненные разделы, версии, согласующих; ссылки на методы и данные, которые не описаны;
+ключ и правила идемпотентности/дедупликации событий; к каким состояниям и типам объектов функция
+не применяется (неактивные, заблокированные, в другой валюте) и что тогда происходит.
+
+Дополнительно построй трассируемость: для КАЖДОГО функционального требования (и бизнес-правила)
+укажи, какие критерии приёмки его проверяют, и какие его сценарии ничем не проверяются.
 Для каждого пропуска цитата — то место документа, к которому относится пропуск (требование или
 заголовок раздела), чтобы было ясно, куда дописывать.
 
@@ -103,12 +110,18 @@ SET_SCHEMA = """
                "problem": "...", "fix": "..."}]}
 Не больше 15 самых важных замечаний, без повторов."""
 
+COVERAGE_SCHEMA = """
+Кроме findings добавь в JSON поле
+"coverage": [{"rid": "R-.. функционального требования", "covered_by": ["R-.. критериев приёмки"],
+              "missing": "какие сценарии этого требования не проверяет ни один критерий (кратко)"}]"""
+
 
 @dataclass
 class CheckResult:
     items: list[Item]
     findings: list[Finding]
     ok: dict[str, list[str]] = field(default_factory=dict)   # rid -> criteria passed
+    coverage: list[dict] = field(default_factory=list)         # functional requirement -> acceptance
     dropped: list[Finding] = field(default_factory=list)      # quotes not found in the document
 
 
@@ -147,14 +160,19 @@ def run_item_checks(llm: LLM, doc: Document, items: list[Item]) -> tuple[list[Fi
     return findings, ok
 
 
-def run_set_checks(llm: LLM, doc: Document, items: list[Item]) -> list[Finding]:
+def run_set_checks(llm: LLM, doc: Document, items: list[Item],
+                   coverage: list[dict] | None = None) -> list[Finding]:
+    coverage = coverage if coverage is not None else []
     reqs = [i for i in items if i.kind == "requirement"]
     idx = "\n".join(f"- {i.rid} = {i.doc_id}" for i in reqs)
     out: list[Finding] = []
     for name, task in SET_TASKS.items():
         print(f"  набор: {name}")
         data = llm.json(SYSTEM, _doc_block(doc) + "\n\n" + task.format(
-            items=idx, criteria=_criteria_block(SET)) + SET_SCHEMA, tag=f"set_{name}")
+            items=idx, criteria=_criteria_block(SET)) + SET_SCHEMA
+            + (COVERAGE_SCHEMA if name == "completeness" else ""), tag=f"set_{name}")
+        if name == "completeness":
+            coverage.extend(c for c in (data.get("coverage") or []) if isinstance(c, dict))
         valid = {i.rid for i in items}
         for f in data.get("findings", []) or []:
             quotes = f.get("quotes") or ([f["quote"]] if f.get("quote") else [])
@@ -204,16 +222,69 @@ def verify(doc: Document, items: list[Item], findings: list[Finding]) -> tuple[l
     return _dedupe(kept), dropped
 
 
+GROUPS = {"correct": "consistency", "set_consistent": "consistency",
+          "complete": "completeness", "set_complete": "completeness"}
+
+
+def _stems(text: str) -> set[str]:
+    import re
+    return {w[:5] for w in re.findall(r"[a-zа-яё0-9]{4,}", text.lower())}
+
+
+def _same_defect(a: Finding, b: Finding) -> bool:
+    """Same lines of the document, same family of criteria, and the explanations overlap."""
+    if not set(a.lines) & set(b.lines):
+        return False
+    if GROUPS.get(a.criterion, a.criterion) != GROUPS.get(b.criterion, b.criterion):
+        return False
+    if "rule" in (a.source, b.source):     # a rule's wording is generic: same line + family is enough
+        return True
+    sa, sb = _stems(a.problem + " " + a.fix + " " + " ".join(a.quotes)), \
+        _stems(b.problem + " " + b.fix + " " + " ".join(b.quotes))
+    return len(sa & sb) / max(1, len(sa | sb)) >= 0.10
+
+
 def _dedupe(findings: list[Finding]) -> list[Finding]:
-    from .guard import norm
-    seen: dict[tuple, Finding] = {}
-    out = []
-    for f in sorted(findings, key=lambda f: (SEVERITY_ORDER[f.severity], f.source != "llm")):
-        key = (tuple(sorted(f.rids)), f.criterion, norm(f.quotes[0])[:60])
-        if key in seen:
+    """One defect = one entry. The kept entry is the most severe; set-level wins (it quotes both
+    sides); rids and quotes of the merged duplicates are added to it."""
+    order = sorted(findings, key=lambda f: (SEVERITY_ORDER[f.severity], f.scope != "set", f.source != "llm",
+                                            -len(f.quotes)))
+    kept: list[Finding] = []
+    for f in order:
+        twin = next((k for k in kept if _same_defect(k, f)), None)
+        if twin is None:
+            kept.append(f)
             continue
-        seen[key] = f
-        out.append(f)
+        for r in f.rids:
+            if r not in twin.rids:
+                twin.rids.append(r)
+        for q, ln in zip(f.quotes, f.lines):
+            if ln not in twin.lines:
+                twin.quotes.append(q)
+                twin.lines.append(ln)
+    return kept
+
+
+def coverage_findings(doc: Document, items: list[Item], coverage: list[dict]) -> list[Finding]:
+    """Functional requirements that no acceptance criterion checks become a traceability finding."""
+    by_rid = {i.rid: i for i in items}
+    out = []
+    for c in coverage:
+        rid = str(c.get("rid", ""))
+        it = by_rid.get(rid)
+        if not it or it.kind != "requirement":
+            continue
+        covered = [r for r in (c.get("covered_by") or []) if r in by_rid]
+        missing = str(c.get("missing") or "").strip()
+        if covered and not missing:
+            continue
+        what = "ни один критерий приёмки не проверяет это требование" if not covered else \
+            f"критерии приёмки ({', '.join(covered)}) не проверяют: {missing}"
+        out.append(Finding(
+            "traceable", "major" if not covered else "minor",
+            f"{it.doc_id}: {what}." + (f" Не покрыто: {missing}" if not covered and missing else ""),
+            "Добавить критерии приёмки «исходные условия — действие — ожидаемый результат» на эти сценарии.",
+            [it.text[:80]], [rid], scope="set", source="llm"))
     return out
 
 
@@ -223,4 +294,5 @@ def to_json(res: CheckResult) -> str:
         "findings": [f.__dict__ for f in res.findings],
         "dropped": [f.__dict__ for f in res.dropped],
         "ok": res.ok,
+        "coverage": res.coverage,
     }, ensure_ascii=False, indent=2)
