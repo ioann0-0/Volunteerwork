@@ -10,3 +10,4 @@ venv/
 .idea/
 reports/*_raw/
 reports/mock*
+reqcheck_demo.mp4
