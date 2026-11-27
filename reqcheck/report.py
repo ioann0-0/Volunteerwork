@@ -41,7 +41,7 @@ def _esc(s: str) -> str:
 
 
 def _where(f: Finding) -> str:
-    parts = [f"«{_cut(q, 160)}» (стр. {ln})" for q, ln in zip(f.quotes, f.lines)]
+    parts = [f"«{_cut(q, 160)}» (строка {ln})" for q, ln in zip(f.quotes, f.lines)]
     return "; ".join(parts)
 
 
@@ -118,7 +118,7 @@ def render(doc: Document, res: CheckResult, *, run_date: str, model: str, versio
     a("Расшифровка: " + "; ".join(f"{SHORT[k]} — {v[0]} ({v[1]})" for k, v in INDIVIDUAL.items()) + ".\n")
     for i in reqs:
         fs = sorted(by_rid.get(i.rid, []), key=lambda f: SEVERITY_ORDER[f.severity])
-        a(f"### {i.rid} · {i.doc_id} (стр. {i.line})\n")
+        a(f"### {i.rid} · {i.doc_id} (строка {i.line})\n")
         a(f"> {_cut(i.full_text, 400)}\n")
         if fs:
             for f in fs:
@@ -180,6 +180,6 @@ def render(doc: Document, res: CheckResult, *, run_date: str, model: str, versio
         a("**Что исправить в первую очередь:**\n")
         for n, f in enumerate(top, 1):
             a(f"{n}. {f.fix} ({_ids(f.rids)}; {f.criterion_name.lower()}; "
-              f"стр. {', '.join(map(str, f.lines))})")
+              f"строки {', '.join(map(str, f.lines))})")
     a("")
     return "\n".join(L)

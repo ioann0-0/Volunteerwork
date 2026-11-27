@@ -75,13 +75,65 @@ _HEADING_HINTS = re.compile(
 def _read_pdf(path: Path) -> list[str]:
     """PDF -> Markdown. pymupdf4llm keeps headings and tables; pypdf is the fallback."""
     try:
+        import contextlib
+        import io
+
         import pymupdf4llm  # type: ignore
-        md = pymupdf4llm.to_markdown(str(path), show_progress=False)
+        with contextlib.redirect_stdout(io.StringIO()):  # it prints layout hints to stdout
+            md = pymupdf4llm.to_markdown(str(path), show_progress=False)
         if md and md.strip():
-            return md.splitlines()
+            return _normalize_pymupdf(md.splitlines())
     except Exception:  # not installed or failed on this file: fall back to plain text
         pass
     return _read_pdf_plain(path)
+
+
+_BOLD_LINE = re.compile(r"^\*\*([^*]{1,120})\*\*$")
+_COLN = re.compile(r"^col\d+$", re.I)
+
+
+def _normalize_pymupdf(raw: list[str]) -> list[str]:
+    """pymupdf4llm marks headings as bold lines when the font size does not change, splits cells
+    with <br> and puts a merged caption row (`|Caption|Col2|Col3|`) on top of a table.
+    Turn those into the shape the segmenter expects: `#` headings and plain table rows."""
+    out: list[str] = []
+    seen_heading = False
+    in_code = False
+    i = 0
+    while i < len(raw):
+        s = raw[i].strip()
+        m = _BOLD_LINE.match(s)
+        if m and not s.startswith("|"):
+            out.append(("## " if seen_heading else "# ") + m.group(1).strip())
+            seen_heading = True
+        elif s.startswith("|"):
+            cells = [c.strip() for c in s.strip("|").split("|")]
+            nxt = raw[i + 1].strip() if i + 1 < len(raw) else ""
+            if len(cells) > 1 and all(_COLN.match(c) for c in cells[1:]) and TABLE_SEP.match(nxt):
+                # merged caption row: caption becomes a heading, the next row is the real header
+                out.append("## " + cells[0].replace("<br>", " "))
+                seen_heading = True
+                i += 2
+                if i < len(raw) and raw[i].strip().startswith("|"):
+                    out.append(raw[i].strip().replace("<br>", " "))
+                    out.append(nxt)
+                    i += 1
+                continue
+            out.append(s.replace("<br>", " "))
+        else:
+            if s.startswith("```"):
+                in_code = not in_code
+            prev = out[-1].strip() if out else ""
+            if (not in_code and s[:1].islower() and prev and not prev.startswith(("#", "|", "```"))
+                    and not prev.endswith((".", ":", ";", "!", "?"))):
+                out[-1] = out[-1].rstrip() + " " + s   # PDF line break inside a sentence
+            else:
+                out.append(raw[i])
+        i += 1
+    return out
+
+
+TABLE_SEP = re.compile(r"^\|?\s*:?-{3,}")
 
 
 _ITEM_START = re.compile(r"^([*•●▪–-]\s|\d+[.)]\s|[A-ZА-ЯЁ]{1,6}-\d+|#)")
@@ -127,5 +179,5 @@ def read_document(path: str | Path) -> Document:
     else:
         raise ValueError(f"Формат {ext} не поддерживается: нужен PDF, DOCX, MD или TXT")
     lines = [ln.replace(" ", " ").rstrip() for ln in lines]
-    title = next((re.sub(r"^#+\s*", "", ln).strip() for ln in lines if ln.strip()), p.stem)
+    title = next((re.sub(r"^#+\s*", "", ln).replace("**", "").strip() for ln in lines if ln.strip()), p.stem)
     return Document(path=str(p), title=title, fmt=fmt, lines=lines)
