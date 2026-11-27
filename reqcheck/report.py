@@ -180,6 +180,7 @@ def render(doc: Document, res: CheckResult, *, run_date: str, model: str, versio
         a("**Что исправить в первую очередь:**\n")
         for n, f in enumerate(top, 1):
             a(f"{n}. {f.fix} ({_ids(f.rids)}; {f.criterion_name.lower()}; "
-              f"строки {', '.join(map(str, f.lines))})")
+              f"{'строка' if len(set(f.lines)) == 1 else 'строки'} "
+              f"{', '.join(map(str, dict.fromkeys(f.lines)))})")
     a("")
     return "\n".join(L)

@@ -78,8 +78,8 @@ def _read_pdf(path: Path) -> list[str]:
         import contextlib
         import io
 
-        import pymupdf4llm  # type: ignore
         with contextlib.redirect_stdout(io.StringIO()):  # it prints layout hints to stdout
+            import pymupdf4llm  # type: ignore
             md = pymupdf4llm.to_markdown(str(path), show_progress=False)
         if md and md.strip():
             return _normalize_pymupdf(md.splitlines())
